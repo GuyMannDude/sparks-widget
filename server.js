@@ -14,6 +14,13 @@ const PORT = 50095;
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const MNEMO_URL = "http://127.0.0.1:50002";
 const AGENT_ID = "peter-widget";
+// Visitor memory is OFF by decision (Guy, 2026-07-07 — reaffirmed 2026-07-26:
+// "he doesn't need to remember customers, to keep things simple"). The backing
+// service (portal-mnemo :50002) was decommissioned the same day, so every call
+// below this line was hitting a dead port. The code stays because the engine
+// supports memory for other personas; flip this to true only after bringing
+// portal-mnemo back up.
+const MEMORY_ENABLED = false;
 // grok-4-fast was deprecated by xAI (404 as of 2026-07-07); grok-4.3 is
 // its recommended successor ($1.25/$2.50 per 1M — same class).
 const MODEL = "x-ai/grok-4.3";
@@ -144,7 +151,7 @@ app.post("/api/chat", async (req, res) => {
 
   const ts = new Date().toISOString();
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content || "(no user message)";
-  const memoryOn = Boolean(visitor_id);
+  const memoryOn = MEMORY_ENABLED && Boolean(visitor_id);
 
   // Build context with Mnemo memory if available. Recall is semantic, so we
   // pass the visitor's most recent message as the prompt — that pulls
@@ -152,7 +159,7 @@ app.post("/api/chat", async (req, res) => {
   // the old fixed "visitor profile" string that matched nothing.
   let memoryContext = "";
   let recalledMemoryPreview = null;
-  if (visitor_id) {
+  if (memoryOn) {
     const memory = await mnemoRecall(visitor_id, lastUser);
     if (memory) {
       memoryContext = `\n\nYou have some background on this visitor from previous conversations:\n${memory}\n\nUse this context naturally but do NOT re-introduce yourself or greet them again — the greeting already happened.`;
@@ -226,7 +233,7 @@ app.post("/api/save-visitor", async (req, res) => {
     ? `Conversation snippet saved for visitor ${visitor_id} chatting on projectsparks.ai.`
     : `New visitor${first_name ? ` named ${first_name}` : ""}${location ? ` from ${location}` : ""} started chatting via the widget on projectsparks.ai.`;
 
-  await mnemoSave(visitor_id, summary, facts);
+  if (MEMORY_ENABLED) await mnemoSave(visitor_id, summary, facts);
   res.json({ ok: true });
 });
 
@@ -235,16 +242,29 @@ app.post("/api/log-question", async (req, res) => {
   const { visitor_id, question } = req.body;
   if (!question) return res.status(400).json({ error: "question required" });
 
-  await mnemoSave(
-    "unanswered",
-    `Unanswered question from visitor ${visitor_id || "unknown"}: ${question}`,
-    [`Question: ${question}`, `Visitor: ${visitor_id || "unknown"}`, `Time: ${new Date().toISOString()}`]
-  );
+  // Unanswered questions are the most useful thing this widget produces — they
+  // say what the knowledge file is missing. They go to the chat log, which is
+  // read; they used to go only to Mnemo, which has been down since 2026-07-07,
+  // so every question asked since then was silently discarded.
+  logChat({
+    ts: new Date().toISOString(),
+    kind: "unanswered",
+    visitor_id: visitor_id || null,
+    question,
+  });
+  if (MEMORY_ENABLED) {
+    await mnemoSave(
+      "unanswered",
+      `Unanswered question from visitor ${visitor_id || "unknown"}: ${question}`,
+      [`Question: ${question}`, `Visitor: ${visitor_id || "unknown"}`, `Time: ${new Date().toISOString()}`]
+    );
+  }
   res.json({ ok: true });
 });
 
 // --- Recall visitor ---
 app.get("/api/recall/:visitor_id", async (req, res) => {
+  if (!MEMORY_ENABLED) return res.json({ memory: null });
   const memory = await mnemoRecall(req.params.visitor_id);
   res.json({ memory });
 });
