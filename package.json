@@ -1,7 +1,7 @@
 {
   "name": "sparks-widget",
-  "version": "1.1.0",
-  "description": "Configurable chat widget engine for Sparks-stack storefronts. Per-customer persona, Mnemo Cortex memory toggle, drop-in JS.",
+  "version": "1.2.0",
+  "description": "Configurable chat widget engine for Sparks-stack storefronts. Per-customer persona, stateless by design (no visitor id, no memory), drop-in JS.",
   "type": "module",
   "main": "server.js",
   "scripts": {

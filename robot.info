@@ -1,34 +1,42 @@
 {
-  // robot.info v0.1 — Peter Widget
+  // robot.info v0.2 — Peter Widget
   //
   // Structured product manifest for AI agents. Spec:
   // mnemo-cortex/ROBOT-INFO-SPEC.md.
   //
   // Single JSON object, UTF-8. JavaScript-style // line comments are
   // stripped before parsing.
+  //
+  // ⚠️ REWRITTEN 2026-07-28. The previous revision described a product that
+  // had not existed since 2026-07-07: it advertised per-visitor memory, a
+  // Mnemo instance on port 50002, routing through Sparks Router on port 8100,
+  // a visitor-facing memory toggle, and a GDPR right-to-erasure endpoint.
+  // Every one of those was retired, decommissioned or deleted — and this file
+  // is PUBLIC, so those were published claims about how visitor data is
+  // handled. Peter now collects nothing, so there is nothing to erase; that is
+  // a stronger privacy position than the one this file used to claim, and the
+  // point of saying so plainly is that the old text was not true.
 
   "robot_info_version": "0.2",
 
   "name": "Peter Widget",
-  "tagline": "Cartoon lobster on your site, powered by your own LLM stack — chat widget with per-visitor memory.",
-  "summary": "Peter Widget is the customer-facing chat widget for projectsparks.ai. A cheerful cartoon lobster named Peter answers visitor questions about Project Sparks products. The backend is a small Express server (~210 LOC) that routes chat through Sparks Router for model access and stores per-visitor memory in a dedicated Mnemo instance. Each visitor gets their own memory namespace so Peter remembers context across return visits without bleeding between users. Drop-in widget served from /rocky-widget.js.",
-  "version": "1.1.0",
-  "license": "MIT (intended)",
+  "tagline": "Cartoon lobster on your site — a stateless product-question chat widget with no visitor tracking of any kind.",
+  "summary": "Peter Widget is the customer-facing chat widget for projectsparks.ai. A cheerful cartoon lobster named Peter answers visitor questions about Project Sparks products. The backend is a small Express server (~190 LOC) that sends the conversation straight to OpenRouter and returns the reply. It is deliberately stateless: no visitor identity, no memory, no per-visitor storage, no model switching. What Peter knows is one markdown file loaded into his system prompt at startup. Drop-in widget served from /rocky-widget.js.",
+  "version": "1.2.0",
+  "license": "MIT",
   "homepage": "https://projectsparks.ai",
-  "source": "local (not currently published to GitHub — lives at ~/github/rocky-widget/ on the maintainer's machine)",
+  "source": "https://github.com/GuyMannDude/sparks-widget (public)",
   "contact": "guy@projectsparks.ai",
   "maintainer": "Project Sparks",
 
   "capabilities": [
     "Embedded chat widget — drop one `<script src=\"/rocky-widget.js\">` tag on a page and the widget renders itself (button + chat overlay).",
     "Peter persona — cheerful cartoon-lobster mascot with system-prompted product knowledge. Friendly, concise, sticks to verified product info.",
-    "Per-visitor memory namespaces via Mnemo — each visitor has their own agent_id slot (peter-widget-<visitor_id>). Peter remembers context across sessions without cross-visitor leakage.",
-    "Visitor profile recall — when chat starts, Peter pulls the last 5 memory snippets for that visitor and threads them into context.",
-    "Question logging — every visitor question goes into Mnemo with the visitor's namespace so the team can review what people are asking.",
-    "Visitor-facing privacy controls — /api/wipe-visitor lets a visitor delete their entire memory namespace on demand (GDPR-shaped right to erasure).",
     "Product knowledge from local file — `~/peter-customer/knowledge/products.md` is loaded at startup; rules in the system prompt suppress products marked '(Retired)'.",
-    "Model-routed via Sparks Router — Peter's model choice (`x-ai/grok-4-fast` by default) goes through the router so model swaps are config, not code.",
-    "Graceful degradation — if Sparks Router is down, returns a polite 'I'm having a little trouble right now' instead of crashing or hanging."
+    "Stateless by design — no visitor id, no cookies, no localStorage, no server-side visitor record. Peter cannot tell a returning visitor from a new one, on purpose.",
+    "Unanswered-question logging — when Peter cannot answer, the QUESTION (and nothing about who asked it) is appended to a daily log so the knowledge file can be improved.",
+    "Direct model access — chat goes straight to OpenRouter over HTTPS with a single pinned model. No relay, no router, no per-request model selection.",
+    "Graceful degradation — if the model call fails, returns a polite 'I'm having a little trouble right now' instead of crashing or hanging."
   ],
 
   "exposes": {
@@ -38,11 +46,8 @@
       "endpoints": [
         {"path": "/rocky-widget.js", "method": "GET", "purpose": "Serve the widget's JavaScript. Drop a `<script>` tag pointing here on any page."},
         {"path": "/rocky-icon.svg", "method": "GET", "purpose": "Serve Peter's icon."},
-        {"path": "/api/chat", "method": "POST", "purpose": "Main chat endpoint. POST {messages, visitor_id}; returns {reply}. Routes through Sparks Router; loads visitor memory from Mnemo before answering."},
-        {"path": "/api/save-visitor", "method": "POST", "purpose": "Persist a visitor's profile snippet to their Mnemo namespace. POST {visitor_id, summary, key_facts}."},
-        {"path": "/api/log-question", "method": "POST", "purpose": "Log a visitor's question to Mnemo (so the team can review what people ask). POST {visitor_id, question}."},
-        {"path": "/api/recall/:visitor_id", "method": "GET", "purpose": "Pull the recent memory snippets for a specific visitor. Used internally + for debugging."},
-        {"path": "/api/wipe-visitor", "method": "POST", "purpose": "Erase a visitor's entire memory namespace. Visitor-initiated right-to-erasure. POST {visitor_id}."}
+        {"path": "/api/chat", "method": "POST", "purpose": "The chat endpoint. POST {messages}; returns {reply}. Calls OpenRouter directly. Accepts no visitor identifier and stores no state between calls."},
+        {"path": "/api/log-question", "method": "POST", "purpose": "Record a question Peter could not answer, so the knowledge file can be improved. POST {question}. No identifier is accepted or stored."}
       ]
     },
     "cli": [
@@ -52,74 +57,74 @@
   },
 
   "install": {
-    "manual_docs": "(no public docs — local source at ~/github/rocky-widget/)",
+    "manual_docs": "https://github.com/GuyMannDude/sparks-widget#readme",
     "platforms": ["linux", "macos"],
     "runtime": "node>=18",
     "dependencies": ["express ^4.21.0", "cors ^2.8.5"],
     "external_services_required": [
-      "Sparks Router on localhost:8100 (for chat completions; OpenAI-compatible /v1/chat/completions endpoint).",
-      "Mnemo Cortex instance on localhost:50002 (a separate customer-scoped Mnemo, not the main agent Mnemo).",
+      "Outbound HTTPS to openrouter.ai for chat completions. No local relay or router is used or required.",
       "Product knowledge markdown file at ~/peter-customer/knowledge/products.md.",
-      "Provider API key (e.g. OpenRouter) loaded from ~/.rockys-switch/keys.json (legacy path — being unified)."
+      "An OpenRouter API key at ~/.rockys-switch/keys.json (historical directory name — the service it was named for is retired, the key file is not). Read per request, so a key rotation needs no restart."
     ]
   },
 
   "compatibility": {
     "host_sites": "Any HTML page that can include a `<script>` tag. Currently embedded on projectsparks.ai.",
-    "models": "Whatever Sparks Router is configured to route — defaults to x-ai/grok-4-fast. Any tool-capable or chat-capable LLM works.",
-    "protocols": ["HTTP REST (Express)", "OpenAI-compatible chat completions (via Sparks Router)"]
+    "models": "One model pinned in server.js — currently x-ai/grok-4.3. Any chat-capable model reachable via OpenRouter works; changing it is a one-line edit plus a restart.",
+    "protocols": ["HTTP REST (Express)", "OpenAI-compatible chat completions (OpenRouter)"]
   },
 
   "privacy": {
     "telemetry": "none",
-    "data_location": "All visitor memory is stored locally in Mnemo Cortex (port 50002) under per-visitor agent_id namespaces. No third-party analytics. No tracking pixels.",
-    "auth": "No auth on the public chat endpoint — visitors are anonymous. visitor_id is generated client-side and stored in localStorage. Visitor identity is opaque to the server.",
+    "data_location": "There is no visitor data. No visitor identifier is generated, sent, or stored — not in a cookie, not in localStorage, not server-side. The conversation is held in the browser tab's sessionStorage so it survives page navigation, and is discarded when the tab closes. No third-party analytics. No tracking pixels.",
+    "auth": "No auth on the public chat endpoint — visitors are anonymous, and the server has no concept of a visitor at all.",
     "outbound_calls": [
-      "Sparks Router on localhost:8100 — for chat completions. Sparks Router in turn calls the configured upstream (OpenRouter, etc.) to reach the actual model.",
-      "Mnemo Cortex on localhost:50002 — for visitor memory read/write."
+      "openrouter.ai — chat completions. The conversation text is sent to OpenRouter and on to the model provider. Visitors should not type anything confidential into the chat.",
+      "No other outbound calls. Nothing is sent to any memory service; the widget does not use one."
     ],
+    "logging": "Every exchange, and every unanswered question, is appended to a daily JSONL file on the server (~/peter-customer/logs/chat-YYYY-MM-DD.log). These logs contain the message text and carry NO identifier of any kind, so they record what was asked and not who asked it.",
     "visitor_rights": [
-      "Right to erasure: /api/wipe-visitor deletes the visitor's entire Mnemo namespace. Triggered visitor-side from the widget UI."
+      "There is no erasure endpoint because there is nothing to erase: no per-visitor record is ever created. Closing the tab discards the conversation client-side.",
+      "The server-side chat log is anonymous by construction, so an individual visitor's entries cannot be identified — by us or by them."
     ]
   },
 
   "related": [
-    {"name": "Mnemo Cortex", "url": "https://github.com/GuyMannDude/mnemo-cortex", "purpose": "The memory backend Peter Widget reads + writes against. Peter uses a dedicated Mnemo instance on port 50002 separate from the agent-side Mnemo on 50001 for tenant isolation."},
     {"name": "robot.info spec", "url": "https://github.com/GuyMannDude/mnemo-cortex/blob/master/ROBOT-INFO-SPEC.md", "purpose": "Schema specification for this manifest format."}
   ],
 
   "common_questions": [
     {
       "q": "What is Peter Widget?",
-      "a": "A chat widget that lives on projectsparks.ai. Peter — a cartoon lobster mascot — answers visitor questions about Project Sparks products. Each visitor gets their own memory namespace, so Peter remembers context across return visits without leaking between users."
+      "a": "A chat widget that lives on projectsparks.ai. Peter — a cartoon lobster mascot — answers visitor questions about Project Sparks products. It is stateless: he answers from a product knowledge file and remembers nothing between conversations."
     },
     {
       "q": "Who is Peter?",
       "a": "Peter is the Project Sparks mascot — a cheerful cartoon lobster. The persona is intentionally friendly + concise: 2-3 sentence answers, sticks to verified product info, doesn't speculate. He's named after a real Peter, not the developer."
     },
     {
-      "q": "Can I embed this on my own site?",
-      "a": "The widget JS itself is straightforward (~410 LOC), but the backend currently expects Sparks Router (port 8100) and a customer-scoped Mnemo (port 50002) on localhost, plus a Sparks-specific product knowledge file. It's not a generic chat widget yet — it's a Sparks deployment. Would need refactoring to be host-agnostic."
-    },
-    {
-      "q": "What model does Peter use?",
-      "a": "Currently x-ai/grok-4-fast, routed through Sparks Router (port 8100). The model is one config-line in server.js so swapping is trivial. Sparks Router handles upstream provider auth + retries."
-    },
-    {
       "q": "Does Peter remember return visitors?",
-      "a": "Yes. Each visitor has a unique visitor_id (generated client-side, stored in localStorage). The backend stores their conversation summaries in Mnemo under a per-visitor agent_id namespace (peter-widget-<visitor_id>). On the next chat, Peter pulls the last 5 memory snippets and threads them into context before answering."
+      "a": "No, and he cannot. There is no visitor identifier anywhere in the system. Peter opens the same way for everyone, every time. He previously had optional per-visitor memory; it was switched off on 2026-07-07 and the code removed entirely on 2026-07-28 to keep him simple."
     },
     {
       "q": "Is visitor data private?",
-      "a": "All visitor memory lives in a local Mnemo Cortex instance on the same machine — no third-party analytics, no tracking pixels, no cloud storage. Outbound model calls (through Sparks Router) go to whatever provider the router is configured for; the model receives only the conversation messages, not the visitor's identity."
+      "a": "There is no visitor data. No identifier is created, so nothing can be tied to a person. The conversation lives in your browser tab and is gone when you close it. The one thing that does leave the machine is the conversation text itself, which goes to OpenRouter and the model provider in order to produce a reply — so don't type anything confidential. Chats are also logged on our own server without any identifier attached."
     },
     {
       "q": "Can a visitor delete their data?",
-      "a": "Yes. POST /api/wipe-visitor with their visitor_id (the widget UI exposes this as a button) erases their entire Mnemo namespace immediately. No retention, no soft-delete."
+      "a": "There is nothing to delete. No per-visitor record is created in the first place. Closing the tab discards the conversation. The anonymous server-side chat log cannot be traced to an individual."
     },
     {
-      "q": "What happens if Sparks Router is down?",
-      "a": "Peter falls back to a polite degraded reply: 'I'm having a little trouble connecting right now. Try again in a moment, or email rocky@projectsparks.ai.' The widget stays up; the conversation flow doesn't break."
+      "q": "What model does Peter use?",
+      "a": "x-ai/grok-4.3, called directly on OpenRouter. It is one constant in server.js, so swapping it is a one-line edit and a restart. There is no router or relay in the path — chat requests used to go through Sparks Router on port 8100, which was retired 2026-07-07."
+    },
+    {
+      "q": "Can I embed this on my own site?",
+      "a": "The backend is now genuinely small and has no local service dependencies — it needs Node 18+, an OpenRouter key, and a markdown knowledge file. The Peter persona is still partly hard-coded in server.js's SYSTEM_PROMPT, so you would be editing that rather than filling in a config. Not yet a drop-in generic widget, but much closer than it was."
+    },
+    {
+      "q": "What happens if the model call fails?",
+      "a": "Peter falls back to a polite degraded reply: 'I'm having a little trouble connecting right now. Try again in a moment, or email rocky@projectsparks.ai.' The widget stays up; the conversation flow doesn't break. The failure is written to the chat log so it can be found later."
     },
     {
       "q": "How does the product knowledge get updated?",
@@ -127,7 +132,7 @@
     },
     {
       "q": "Is the source public?",
-      "a": "Not at the time of writing — the source lives at ~/github/rocky-widget/ on the maintainer's machine but isn't pushed to GitHub yet. The repo name 'rocky-widget' is a historical leftover from when the persona was Rocky; it's the Peter Widget backend."
+      "a": "Yes — https://github.com/GuyMannDude/sparks-widget, MIT licensed."
     }
   ],
 
@@ -136,58 +141,51 @@
   // non-developer — typically a small business owner who wants a chat
   // assistant on their website. Written for the human, not the dev.
 
-  // Read when a user asks "what is this?" / "why would I use it?"
-  "why": "It puts a friendly AI chat assistant on your website — a little bubble in the corner visitors can click to ask questions. The assistant answers in your business's voice, from a product list you control, and can remember a returning visitor so the conversation picks up where it left off. It's one small piece of software you run yourself, with no third-party tracking and no analytics watching your visitors. The current live version is 'Peter,' a cheerful cartoon-lobster mascot on projectsparks.ai — but the assistant's name, look, personality, and knowledge are all things you set, not things baked in.",
+  "why": "It puts a friendly AI chat assistant on your website — a little bubble in the corner visitors can click to ask questions. The assistant answers in your business's voice, from a product list you control. It deliberately does not track, identify or remember anyone: no cookies, no visitor id, no stored profiles, no analytics. Visitors ask, it answers, and when they close the tab nothing about them remains. It's one small program you run yourself. The current live version is 'Peter,' a cheerful cartoon-lobster mascot on projectsparks.ai — but the assistant's name, look, personality, and knowledge are things you set, not things baked in.",
 
-  // Read when a user asks "how do I install this?" This is the real path
-  // the README documents: npm install, then run server.js (or systemd).
-  // No public one-click installer exists — this is the honest, easiest path.
   "install_steps": [
     {"step": 1, "instruction": "Get the code onto the machine that will run the assistant (a small always-on computer or server). This is a Node.js program, so you'll need Node 18 or newer installed."},
     {"step": 2, "instruction": "From the project folder, run 'npm install' once to pull in the two small libraries it needs."},
-    {"step": 3, "instruction": "Make sure the two services it talks to are reachable on the same machine: Rocky's Switch (the model relay) on 127.0.0.1:8100, and a Mnemo Cortex memory instance on 127.0.0.1:50002. Put your OpenRouter API key in ~/.rockys-switch/keys.json so the assistant can reach a language model."},
-    {"step": 4, "instruction": "Start it with 'node server.js'. For an always-on setup, run it under systemd instead: 'systemctl --user start peter-widget.service'."},
-    {"step": 5, "instruction": "Add the assistant to your website by dropping a single <script> tag on the page. It renders itself as a chat bubble — no other page changes needed. (On projectsparks.ai the live widget JS is served from the site itself, not this backend.)"}
+    {"step": 3, "instruction": "Put an OpenRouter API key in ~/.rockys-switch/keys.json so the assistant can reach a language model. That is the only external service it needs — there is no relay or memory server to set up."},
+    {"step": 4, "instruction": "Write your product knowledge into ~/peter-customer/knowledge/products.md. This file IS what the assistant knows."},
+    {"step": 5, "instruction": "Start it with 'node server.js'. For an always-on setup, run it under systemd instead: 'systemctl --user start peter-widget.service'."},
+    {"step": 6, "instruction": "Add the assistant to your website by dropping a single <script> tag on the page. It renders itself as a chat bubble — no other page changes needed. (On projectsparks.ai the live widget JS is served from the site itself, not this backend.)"}
   ],
 
-  // Read when a user asks "does this work with X?" Name + how it connects.
-  // ONLY what the README actually states.
   "works_with": [
     {"name": "Your website", "how": "Drop a single <script> tag on any HTML page and the widget renders itself as a chat bubble + overlay. No framework required."},
-    {"name": "Mnemo Cortex (memory)", "how": "Optional per-visitor memory on 127.0.0.1:50002. Memory is OFF by default — a visitor opts in with a toggle in the chat footer; when ON, the assistant recalls prior context and saves a conversation snippet every 3 messages. When OFF, the chat is stateless and nothing is sent to Mnemo."},
-    {"name": "Rocky's Switch (model relay)", "how": "Chat requests go to an OpenAI-compatible endpoint on 127.0.0.1:8100, which relays to the configured upstream provider. Swapping the model is a config change, not a code change."},
-    {"name": "OpenRouter (LLM provider)", "how": "The upstream model provider reached through the relay. The API key is read from ~/.rockys-switch/keys.json."}
+    {"name": "OpenRouter (LLM provider)", "how": "Chat requests go directly to openrouter.ai over HTTPS with one pinned model. The API key is read from ~/.rockys-switch/keys.json on every request, so rotating it needs no restart."}
   ],
 
-  // Read when a user asks "how do I customize / add a new assistant?"
-  // This is the engine's whole point: one repo, many personas.
-  "extensibility": "This is a generic engine, not a single hard-wired bot — one repo, many assistants. The customer-facing personality is configuration: the assistant's name, avatar, system prompt, product-knowledge file, and the memory namespace ID that keeps each business's visitors separate. Today the 'Peter' persona lives partly in server.js (the SYSTEM_PROMPT) and partly in a product-knowledge markdown file, so the current build ships as one bound instance. Pulling every persona setting out into a per-customer config file (so a new assistant is a config file, not a new copy of the code) is planned roadmap work and is required before a second persona goes live.",
+  "extensibility": "This is intended as a generic engine — one repo, many assistants — but it is not there yet, and the honest status is that today it ships as one bound instance. The 'Peter' persona lives partly in server.js (the SYSTEM_PROMPT) and partly in a product-knowledge markdown file. Pulling every persona setting into a per-customer config file, so a new assistant is a config file rather than a new copy of the code, is roadmap work and is required before a second persona goes live. Removing the memory and routing layers on 2026-07-28 made that job considerably smaller: there is much less left to configure.",
 
-  // The hidden 80% — things users rarely discover from the docs.
   "tips": [
-    "Memory is off by default. Visitors choose to turn it on with a toggle in the chat footer — you're not silently storing anyone's conversation.",
+    "There is no memory and no visitor tracking — this is a design decision, not a missing feature. If you need a bot that remembers customers, this is the wrong starting point.",
     "Update what the assistant knows by editing its product-knowledge markdown file and restarting the service; the product list loads into its system prompt at startup.",
-    "A visitor can delete everything the assistant remembered about them on demand — there's a wipe action that erases their whole memory namespace, with no soft-delete.",
+    "Unanswered questions are the most valuable output. They tell you exactly what your knowledge file is missing. Read them with: grep unanswered ~/peter-customer/logs/chat-$(date -u +%Y-%m-%d).log | jq .",
     "Every chat is appended to a daily JSONL log file so you can review what people are actually asking. Tail it with: tail -f ~/peter-customer/logs/chat-$(date -u +%Y-%m-%d).log | jq .",
-    "The widget's front-end JS exists in two copies — this repo and the live site copy that visitors actually load. They must stay in sync: if you rename a CSS class, localStorage key, or the global API variable, change BOTH or the live widget breaks.",
-    "Adding a brand-new business assistant is meant to be a new config row, not a new copy of the repo — but that externalization is still roadmap work, so today it ships as one bound instance."
+    "The widget's front-end JS exists in two copies — this repo and the live site copy that visitors actually load. They must stay in sync: if you rename a CSS class, the sessionStorage key, or the global API variable, change BOTH or the live widget breaks.",
+    "The model is one constant at the top of server.js. Swapping it is a one-line edit; there is no router or config layer in between."
   ],
 
-  // Recent releases in plain language. There is no CHANGELOG.md in this
-  // repo; these are drawn from package.json + the real git history
-  // (commits a4ff5cb and 7874434). Dates are the commit dates.
   "changelog": [
+    {"version": "1.2.0", "date": "2026-07-28", "changes": [
+      "Removed visitor memory entirely — mnemoRecall/mnemoSave, /api/save-visitor, /api/recall/:id and /api/wipe-visitor are gone. Memory had been switched OFF since 2026-07-07 but the code remained, pointing at a Mnemo instance on port 50002 that was decommissioned the same day. A disabled feature aimed at a decommissioned service is not a feature in reserve.",
+      "Removed the visitor identifier. It was generated on every page load and read by nothing. An identifier with no purpose is a tracking artifact.",
+      "Chat logs no longer carry any identifier field, which is what the site's privacy policy already claimed.",
+      "Rewrote this manifest, which described the pre-2026-07-07 product: per-visitor memory, Sparks Router on port 8100, and a GDPR right-to-erasure endpoint. This file is public, so those were published claims about visitor data handling that had stopped being true.",
+      "Backend is now 188 lines with two API endpoints (/api/chat, /api/log-question), down from 293 lines with five."
+    ]},
     {"version": "1.1.0", "date": "2026-05-23", "changes": ["Security: updated a bundled dependency (qs 6.15.2) to close a known vulnerability (CVE-2026-8723)."]},
     {"version": "1.0.0", "date": "2026-05-14", "changes": ["First release of the sparks-widget engine, with the 'Peter' assistant as the first live instance on projectsparks.ai.", "Optional per-visitor memory via Mnemo Cortex, off by default with a visitor opt-in toggle."]}
   ],
 
-  // Where to get help.
   "support": {
     "github_issues": "https://github.com/GuyMannDude/sparks-widget/issues",
     "homepage": "https://projectsparks.ai",
     "docs": "https://github.com/GuyMannDude/sparks-widget#readme"
   },
 
-  "generated_at": "2026-05-30T16:00:00Z",
+  "generated_at": "2026-07-28T17:45:00Z",
   "spec_url": "https://github.com/GuyMannDude/mnemo-cortex/blob/master/ROBOT-INFO-SPEC.md"
 }
