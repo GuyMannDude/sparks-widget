@@ -37,9 +37,14 @@ const KNOWLEDGE_DIR = join(process.env.HOME, "peter-customer", "knowledge");
 
 // Read the OpenRouter key per request so a key rotation takes effect
 // without a service restart (the file is tiny; widget traffic is low).
+// Peter reads his OWN key (openrouter_peter), never the shared fleet key.
+// Deliberately no fallback to `openrouter`: revoking Peter's key must stop
+// Peter, not silently demote him onto the fleet key and keep serving.
 const KEYS_PATH = join(process.env.HOME, ".rockys-switch", "keys.json");
 function loadApiKey() {
-  return JSON.parse(readFileSync(KEYS_PATH, "utf8")).openrouter;
+  const key = JSON.parse(readFileSync(KEYS_PATH, "utf8")).openrouter_peter;
+  if (!key) throw new Error("no 'openrouter_peter' key in " + KEYS_PATH);
+  return key;
 }
 loadApiKey(); // fail loud at startup if the keys file is missing/broken
 
