@@ -76,8 +76,49 @@ IMPORTANT RULES:
 - Keep it fun and friendly`;
 
 const app = express();
+// Public traffic arrives via tailscale funnel, which proxies from loopback
+// with X-Forwarded-For carrying the visitor's real address. "loopback" trusts
+// that header only from the local proxy — a direct LAN hit still reports its
+// own IP and can't spoof someone else's.
+app.set("trust proxy", "loopback");
 app.use(cors());
 app.use(express.json());
+
+// --- Per-visitor rate limit (P5 seven-question audit: "what can it spend?") ---
+// Bounds what one stranger can make us spend on the public path. The only
+// backstop before this was the OpenRouter key's global budget, which a single
+// looping visitor could drain for everyone.
+const RATE_PER_MINUTE = 8;
+const RATE_PER_DAY = 150;
+const DAY_MS = 86_400_000;
+const visitors = new Map(); // ip -> { minuteStart, minuteCount, dayStart, dayCount, last }
+
+function rateLimited(ip) {
+  const now = Date.now();
+  let v = visitors.get(ip);
+  if (!v) {
+    v = { minuteStart: now, minuteCount: 0, dayStart: now, dayCount: 0, last: now };
+    visitors.set(ip, v);
+  }
+  v.last = now;
+  if (now - v.minuteStart >= 60_000) { v.minuteStart = now; v.minuteCount = 0; }
+  if (now - v.dayStart >= DAY_MS) { v.dayStart = now; v.dayCount = 0; }
+  v.minuteCount++;
+  v.dayCount++;
+  const limited = v.minuteCount > RATE_PER_MINUTE || v.dayCount > RATE_PER_DAY;
+  // Log only the first over-limit request per window — the limiter must not
+  // become its own disk-fill vector.
+  if (limited && (v.minuteCount === RATE_PER_MINUTE + 1 || v.dayCount === RATE_PER_DAY + 1)) {
+    logChat({ ts: new Date().toISOString(), kind: "rate_limited", ip, minuteCount: v.minuteCount, dayCount: v.dayCount });
+  }
+  return limited;
+}
+
+// Hourly prune so the map can't grow unbounded on a public port.
+setInterval(() => {
+  const cutoff = Date.now() - DAY_MS;
+  for (const [ip, v] of visitors) if (v.last < cutoff) visitors.delete(ip);
+}, 3_600_000).unref();
 
 // Serve the widget JS
 app.get("/rocky-widget.js", (req, res) => {
@@ -114,6 +155,12 @@ function logChat(entry) {
 
 // --- Chat endpoint ---
 app.post("/api/chat", async (req, res) => {
+  // Rate check comes before validation so malformed floods are bounded too.
+  // 200 + reply (not 429) because the widget client shows a generic error on
+  // any non-OK status — this way the visitor learns what actually happened.
+  if (rateLimited(req.ip)) {
+    return res.json({ reply: "Whoa, we're chatting faster than my claws can type! Give me a minute to catch up, then ask again." });
+  }
   const { messages } = req.body;
   if (!messages?.length) return res.status(400).json({ error: "messages required" });
 
@@ -173,6 +220,8 @@ app.post("/api/chat", async (req, res) => {
 
 // --- Log unanswered question ---
 app.post("/api/log-question", async (req, res) => {
+  // Same limiter: this endpoint is a public unauthenticated disk append.
+  if (rateLimited(req.ip)) return res.status(429).json({ error: "rate limited" });
   const { question } = req.body;
   if (!question) return res.status(400).json({ error: "question required" });
 
