@@ -89,7 +89,7 @@ app.use(express.json());
 // backstop before this was the OpenRouter key's global budget, which a single
 // looping visitor could drain for everyone.
 const RATE_PER_MINUTE = 8;
-const RATE_PER_DAY = 150;
+const RATE_PER_DAY = 60; // 150 -> 60, Guy 2026-08-17: a real visitor conversation is far under 60 questions/day
 const DAY_MS = 86_400_000;
 const MAX_VISITORS = 10_000; // hard memory bound (~2MB worst case), enforced by eviction below
 const visitors = new Map(); // bucketKey -> { minuteStart, minuteCount, dayStart, dayCount, last, warned }
