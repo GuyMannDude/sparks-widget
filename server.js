@@ -91,33 +91,59 @@ app.use(express.json());
 const RATE_PER_MINUTE = 8;
 const RATE_PER_DAY = 150;
 const DAY_MS = 86_400_000;
-const visitors = new Map(); // ip -> { minuteStart, minuteCount, dayStart, dayCount, last }
+const MAX_VISITORS = 10_000; // hard memory bound (~2MB worst case), enforced by eviction below
+const visitors = new Map(); // bucketKey -> { minuteStart, minuteCount, dayStart, dayCount, last, warned }
 
-function rateLimited(ip) {
-  const now = Date.now();
-  let v = visitors.get(ip);
-  if (!v) {
-    v = { minuteStart: now, minuteCount: 0, dayStart: now, dayCount: 0, last: now };
-    visitors.set(ip, v);
-  }
-  v.last = now;
-  if (now - v.minuteStart >= 60_000) { v.minuteStart = now; v.minuteCount = 0; }
-  if (now - v.dayStart >= DAY_MS) { v.dayStart = now; v.dayCount = 0; }
-  v.minuteCount++;
-  v.dayCount++;
-  const limited = v.minuteCount > RATE_PER_MINUTE || v.dayCount > RATE_PER_DAY;
-  // Log only the first over-limit request per window — the limiter must not
-  // become its own disk-fill vector.
-  if (limited && (v.minuteCount === RATE_PER_MINUTE + 1 || v.dayCount === RATE_PER_DAY + 1)) {
-    logChat({ ts: new Date().toISOString(), kind: "rate_limited", ip, minuteCount: v.minuteCount, dayCount: v.dayCount });
-  }
-  return limited;
+// One bucket per VISITOR, not per address. An IPv6 visitor can rotate through
+// their whole /64 for free, so v6 keys are the expanded /64 prefix; v4-mapped
+// addresses are stripped so LAN (::ffff:10.0.0.5) and funnel-XFF (10.0.0.5)
+// forms of the same host share a bucket.
+function bucketKey(ip) {
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  return [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t]
+    .slice(0, 4).join(":");
 }
 
-// Hourly prune so the map can't grow unbounded on a public port.
+function rateLimited(ip) {
+  const key = bucketKey(ip);
+  const now = Date.now();
+  let v = visitors.get(key);
+  if (!v) {
+    // Evict oldest-inserted when full: the map stays bounded even under
+    // deliberate address rotation, where the daily prune alone would not.
+    if (visitors.size >= MAX_VISITORS) visitors.delete(visitors.keys().next().value);
+    v = { minuteStart: now, minuteCount: 0, dayStart: now, dayCount: 0, last: now, warned: false };
+    visitors.set(key, v);
+  }
+  v.last = now;
+  if (now - v.minuteStart >= 60_000) { v.minuteStart = now; v.minuteCount = 0; v.warned = false; }
+  if (now - v.dayStart >= DAY_MS) { v.dayStart = now; v.dayCount = 0; v.warned = false; }
+  if (v.minuteCount >= RATE_PER_MINUTE || v.dayCount >= RATE_PER_DAY) {
+    if (!v.warned) {
+      v.warned = true;
+      // The bucket key goes to the journal (ops surface) ONLY — the chat log
+      // guarantees "no identifier of any kind" (README + privacy policy), so
+      // its rate_limited line carries counts, never an address.
+      console.warn(`[ratelimit] ${key} throttled (min ${v.minuteCount}/${RATE_PER_MINUTE}, day ${v.dayCount}/${RATE_PER_DAY})`);
+      logChat({ ts: new Date().toISOString(), kind: "rate_limited", minuteCount: v.minuteCount, dayCount: v.dayCount });
+    }
+    // Blocked requests consume no quota: an office NAT with a retry-looping
+    // tab must not burn its whole day allowance on denials.
+    return true;
+  }
+  v.minuteCount++;
+  v.dayCount++;
+  return false;
+}
+
+// Hourly sweep of day-idle entries; the real bound is MAX_VISITORS above.
 setInterval(() => {
   const cutoff = Date.now() - DAY_MS;
-  for (const [ip, v] of visitors) if (v.last < cutoff) visitors.delete(ip);
+  for (const [key, v] of visitors) if (v.last < cutoff) visitors.delete(key);
 }, 3_600_000).unref();
 
 // Serve the widget JS
@@ -155,17 +181,30 @@ function logChat(entry) {
 
 // --- Chat endpoint ---
 app.post("/api/chat", async (req, res) => {
-  // Rate check comes before validation so malformed floods are bounded too.
-  // 200 + reply (not 429) because the widget client shows a generic error on
-  // any non-OK status — this way the visitor learns what actually happened.
+  // Rate check comes before body validation so floods of well-formed-JSON
+  // garbage are bounded too (invalid JSON is already rejected by
+  // express.json() before this runs). 200 + reply (not 429) because the
+  // widget client shows a generic error on any non-OK status — this way the
+  // visitor learns what actually happened.
   if (rateLimited(req.ip)) {
     return res.json({ reply: "Whoa, we're chatting faster than my claws can type! Give me a minute to catch up, then ask again." });
   }
   const { messages } = req.body;
-  if (!messages?.length) return res.status(400).json({ error: "messages required" });
+  // Array.isArray, not just ?.length: {"length":1} passes the length check
+  // but is not iterable, and the spread below would throw outside any try —
+  // an unhandled rejection that exits the process. One such request every
+  // 5s (RestartSec) would be a permanent outage.
+  if (!Array.isArray(messages) || !messages.length) return res.status(400).json({ error: "messages required" });
+
+  // Bound what a single request can make us spend (max_tokens caps output
+  // only). Long conversations forward just the recent tail — Peter is
+  // stateless by design, distant turns are dead weight to him.
+  let convo = messages.slice(-40);
+  while (convo.length > 1 && JSON.stringify(convo).length > 24_000) convo = convo.slice(1);
+  if (JSON.stringify(convo).length > 24_000) return res.status(400).json({ error: "message too long" });
 
   const ts = new Date().toISOString();
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content || "(no user message)";
+  const lastUser = [...convo].reverse().find((m) => m?.role === "user")?.content || "(no user message)";
 
   // The system prompt is the whole context. Nothing is looked up, nothing is
   // recalled — what Peter knows is products.md, and that is the design.
@@ -181,7 +220,7 @@ app.post("/api/chat", async (req, res) => {
       },
       body: JSON.stringify({
         model: MODEL,
-        messages: [systemMsg, ...messages],
+        messages: [systemMsg, ...convo],
         max_tokens: 512,
         temperature: 0.7,
       }),
@@ -223,7 +262,8 @@ app.post("/api/log-question", async (req, res) => {
   // Same limiter: this endpoint is a public unauthenticated disk append.
   if (rateLimited(req.ip)) return res.status(429).json({ error: "rate limited" });
   const { question } = req.body;
-  if (!question) return res.status(400).json({ error: "question required" });
+  if (typeof question !== "string" || !question || question.length > 2000)
+    return res.status(400).json({ error: "question required" });
 
   // Unanswered questions are the most useful thing this widget produces — they
   // say what the knowledge file is missing. They go to the chat log, which is
